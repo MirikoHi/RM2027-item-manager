@@ -23,6 +23,8 @@ export default function InventoryDashboard() {
 
   // 控制单条入库弹窗的状态
   const [showModal, setShowModal] = useState(false);
+  // 编辑模式：非 null 表示正在编辑该条目（特权操作人从“单项出库”进入）
+  const [editTarget, setEditTarget] = useState(null);
   const [manualForm, setManualForm] = useState({
     名称: '',
     封装: '',
@@ -108,15 +110,42 @@ export default function InventoryDashboard() {
     });
     const result = await res.json();
     if (result.success) {
-      alert(`${action === 'inbound' ? '入库' : '出库'}成功！`);
+      alert(`${action === 'inbound' ? '入库' : action === 'edit' ? '保存' : '出库'}成功！`);
       fetchData();
     } else {
       alert(`失败:\n${result.errors ? result.errors.join('\n') : result.message}`);
     }
   };
 
-  // 单项出库（弹窗询问数量）
-  const handleOutboundOne = (item) => {
+  // 单项出库：特权操作人弹出编辑弹窗（权限由后端判断），否则询问数量
+  const handleOutboundOne = async (item) => {
+    let privileged = false;
+    try {
+      const res = await fetch('/api/inventory/privilege', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operator, secret }),
+      });
+      const json = await res.json();
+      privileged = Boolean(json.privileged);
+    } catch (error) {
+      privileged = false;
+    }
+
+    if (privileged) {
+      setEditTarget(item);
+      setManualForm({
+        名称: item.名称 || '',
+        封装: item.封装 || '',
+        数量: Number(item.数量) || 1,
+        编号: item.编号 || '',
+        一级分类: item.一级分类 || '',
+        货架: item.货架 || '',
+      });
+      setShowModal(true);
+      return;
+    }
+
     const qty = prompt(`出库 ${item.名称} 的数量:`);
     if (qty && !isNaN(qty) && Number(qty) > 0) submitAction('outbound', [{ ...item, 数量: Number(qty) }]);
   };
@@ -281,9 +310,20 @@ export default function InventoryDashboard() {
       return;
     }
 
-    submitAction('inbound', [{ ...manualForm }]);
-    
+    if (editTarget) {
+      // 编辑模式：提交原标识 + 新值，由后端校验权限并落库
+      submitAction('edit', [{
+        原编号: editTarget.编号,
+        原名称: editTarget.名称,
+        原封装: editTarget.封装,
+        ...manualForm,
+      }]);
+    } else {
+      submitAction('inbound', [{ ...manualForm }]);
+    }
+
     setShowModal(false);
+    setEditTarget(null);
     setManualForm({名称: '', 封装: '', 数量: 1, 编号: '', 一级分类: '', 货架: ''});
   };
 
@@ -396,7 +436,7 @@ export default function InventoryDashboard() {
           <input type="file" accept=".xlsx,.xls,.csv" id="outboundFile" className="hidden" onChange={handleOutboundExcel} />
 
           <button
-            onClick={() => setShowModal(true)}
+            onClick={() => { setEditTarget(null); setShowModal(true); }}
             disabled={!canOperate}
             title={canOperate ? '' : '请先填写修改人和密钥'}
             className="btn btn-primary w-full lg:w-auto lg:whitespace-nowrap flex text-xs sm:text-sm px-2 sm:px-3 disabled:opacity-50"
@@ -532,8 +572,8 @@ export default function InventoryDashboard() {
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className="panel w-full max-w-md p-6 max-h-[90dvh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
             <div className="flex justify-between items-center mb-6">
-              <h2 className="text-xl font-bold text-white">单条物料入库</h2>
-              <button onClick={() => setShowModal(false)} className="text-[#8b949e] hover:text-white transition-colors">
+              <h2 className="text-xl font-bold text-white">{editTarget ? '编辑物料' : '单条物料入库'}</h2>
+              <button onClick={() => { setShowModal(false); setEditTarget(null); }} className="text-[#8b949e] hover:text-white transition-colors">
                 <X size={20} />
               </button>
             </div>
@@ -627,8 +667,8 @@ export default function InventoryDashboard() {
             </div>
 
             <div className="flex justify-end gap-3 mt-8">
-              <button className="btn btn-default" onClick={() => setShowModal(false)}>取消</button>
-              <button className="btn btn-primary" onClick={handleManualSubmit}>确认入库</button>
+              <button className="btn btn-default" onClick={() => { setShowModal(false); setEditTarget(null); }}>取消</button>
+              <button className="btn btn-primary" onClick={handleManualSubmit}>{editTarget ? '保存修改' : '确认入库'}</button>
             </div>
           </div>
         </div>
