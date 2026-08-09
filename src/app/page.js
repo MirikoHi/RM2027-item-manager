@@ -28,7 +28,8 @@ export default function InventoryDashboard() {
     封装: '',
     数量: 1,
     编号: '',
-    一级分类: ''
+    一级分类: '',
+    货架: ''
   });
 
   // 导入预览弹窗（null = 关闭），点击购物车入库/BOM出库后展示
@@ -206,7 +207,7 @@ export default function InventoryDashboard() {
       alert('请至少勾选一条');
       return;
     }
-    const safe = checked.map(({ 名称, 封装, 数量, 编号, 一级分类 }) => ({ 名称, 封装, 数量, 编号, 一级分类 }));
+    const safe = checked.map(({ 名称, 封装, 数量, 编号, 一级分类, 货架 }) => ({ 名称, 封装, 数量, 编号, 一级分类, 货架 }));
     setPreview(null);
     submitAction(preview.action, safe);
   };
@@ -256,7 +257,7 @@ export default function InventoryDashboard() {
         数量: row['Quantity'] || row['数量'],
         编号: row['Supplier Part'] || row['Manufacturer Part'] || row['编号'],
         封装: row['Footprint'] || row['封装'],
-        一级分类: row['一级分类'] || row['分类']?.split('/')[0] || ''
+        一级分类: row['Secondary Category'] || row['分类']?.split('/')[0] || ''
       })).filter(i => i.名称 && i.数量);
 
       if (mappedItems.length > 0) {
@@ -283,7 +284,7 @@ export default function InventoryDashboard() {
     submitAction('inbound', [{ ...manualForm }]);
     
     setShowModal(false);
-    setManualForm({名称: '', 封装: '', 数量: 1, 编号: '', 一级分类: ''});
+    setManualForm({名称: '', 封装: '', 数量: 1, 编号: '', 一级分类: '', 货架: ''});
   };
 
   // 联网获取立创数据
@@ -325,18 +326,19 @@ export default function InventoryDashboard() {
 
   // 桌面表格列定义：label 显示名，key 排序字段，width 列宽（table-fixed 固定百分比）
   const columns = [
-    { label: '名称', key: '名称', width: 'w-[16%]' },
-    { label: '封装', key: '封装', width: 'w-[12%]' },
+    { label: '名称', key: '名称', width: 'w-[14%]' },
+    { label: '封装', key: '封装', width: 'w-[10%]' },
     { label: '数量', key: '数量', width: 'w-[7%]' },
     { label: '编号', key: '编号', width: 'w-[12%]' },
-    { label: '分类', key: '一级分类', width: 'w-[13%]' },
-    { label: '修改时间', key: '修改时间', width: 'w-[13%]' },
+    { label: '分类', key: '一级分类', width: 'w-[11%]' },
+    { label: '货架', key: '货架', width: 'w-[10%]' },
+    { label: '修改时间', key: '修改时间', width: 'w-[12%]' },
     { label: '修改人', key: '修改人', width: 'w-[12%]' },
   ];
 
   return (
     // 响应式：p-4 适配手机，md:p-8 适配桌面
-    <div className="min-h-dvh w-full p-4 md:p-8 max-w-7xl mx-auto space-y-4 md:space-y-6 relative">
+    <div className="min-h-dvh w-full p-4 md:p-8 max-w-[1580px] mx-auto space-y-4 md:space-y-6 relative">
       
       {/* 头部区域 响应式：手机端纵向排列，桌面端横向排列 */}
       <header className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4 pb-4 border-b border-[#30363d]">
@@ -367,7 +369,7 @@ export default function InventoryDashboard() {
             <input
               type="text"
               className="input-dark w-full pl-9"
-              placeholder="模糊搜索..."
+              placeholder="搜索..."
               value={searchWord}
               onChange={(e) => setSearchWord(e.target.value)}
             />
@@ -440,6 +442,7 @@ export default function InventoryDashboard() {
                     <div>编号：{item.编号 || '-'}</div>
                     <div>封装：{item.封装 || '-'}</div>
                     <div>分类：{item.一级分类 || '-'}</div>
+                    <div>货架：{item.货架 || '-'}</div>
                     {item.修改时间 && <div>修改：{item.修改时间} {item.修改人 || ''}</div>}
                   </div>
                 </div>
@@ -489,9 +492,9 @@ export default function InventoryDashboard() {
             </thead>
             <tbody className="bg-[#0d1117] divide-y divide-[#30363d]">
               {loading ? (
-                <tr><td colSpan="8" className="text-center py-8 text-[#8b949e]">加载中...</td></tr>
+                <tr><td colSpan="9" className="text-center py-8 text-[#8b949e]">加载中...</td></tr>
               ) : filteredData.length === 0 ? (
-                <tr><td colSpan="8" className="text-center py-8 text-[#8b949e]">未找到匹配的物料</td></tr>
+                <tr><td colSpan="9" className="text-center py-8 text-[#8b949e]">未找到匹配的物料</td></tr>
               ) : (
                 sortedData.map((item, idx) => (
                   <tr key={idx} className="hover:bg-[#161b22] transition-colors">
@@ -504,6 +507,7 @@ export default function InventoryDashboard() {
                     </td>
                     <td className="table-cell text-[#8b949e]" title={item.编号}>{item.编号 || '-'}</td>
                     <td className="table-cell text-xs text-[#8b949e]" title={item.一级分类}>{item.一级分类 || '-'}</td>
+                    <td className="table-cell text-xs text-[#8b949e]" title={item.货架}>{item.货架 || '-'}</td>
                     <td className="table-cell text-xs text-[#8b949e]" title={item.修改时间}>{item.修改时间 || '-'}</td>
                     <td className="table-cell text-[#8b949e]" title={item.修改人}>{item.修改人 || '-'}</td>
                     <td className="table-cell sticky right-0 z-10 bg-[#0d1117] hover:bg-[#161b22] md:bg-transparent shadow-[-4px_0_10px_rgba(0,0,0,0.2)] md:shadow-none">
@@ -607,6 +611,17 @@ export default function InventoryDashboard() {
                   placeholder="例如: 电阻"
                   value={manualForm.一级分类}
                   onChange={(e) => setManualForm({...manualForm, 一级分类: e.target.value})}
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-[#8b949e] mb-1">货架</label>
+                <input
+                  type="text"
+                  className="input-dark w-full"
+                  placeholder="例如: A-3"
+                  value={manualForm.货架}
+                  onChange={(e) => setManualForm({...manualForm, 货架: e.target.value})}
                 />
               </div>
             </div>
@@ -713,6 +728,15 @@ export default function InventoryDashboard() {
                           value={it.一级分类 || ''}
                           readOnly={!isPreviewFieldEditable('一级分类')}
                           onChange={(e) => updatePreviewField(idx, '一级分类', e.target.value)}
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <label className="block text-[11px] text-[#8b949e] mb-0.5">货架</label>
+                        <input
+                          className={previewFieldClass('货架')}
+                          value={it.货架 || ''}
+                          readOnly={!isPreviewFieldEditable('货架')}
+                          onChange={(e) => updatePreviewField(idx, '货架', e.target.value)}
                         />
                       </div>
                     </div>

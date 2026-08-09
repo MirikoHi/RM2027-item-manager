@@ -1,4 +1,4 @@
-import { createHash } from 'crypto';
+import { computeModifier, isPrivileged } from '@/lib/auth';
 import { NextResponse } from 'next/server';
 import { readInventory, writeInventory } from '@/lib/excelUtils';
 import { format } from 'date-fns';
@@ -20,23 +20,26 @@ function buildPreview(action, items, inventory) {
     let currentQty = idx >= 0 ? Number(inventory[idx].数量) || 0 : 0;
     if (idx >= 0 && sim.has(idx)) currentQty = sim.get(idx);
 
+    // 货架：优先用导入/编辑值；未填写且匹配到库存行时显示当前货架（出库用于展示所在货架）
+    const shelf = it.货架 && String(it.货架).trim() ? it.货架 : idx >= 0 ? inventory[idx].货架 || '' : '';
+
     if (action === 'inbound') {
       const status = idx >= 0 ? 'ok' : 'new';
       const afterQty = currentQty + qty;
       if (idx >= 0) sim.set(idx, afterQty);
-      return { ...it, status, currentQty, afterQty, checked: true, disabled: false };
+      return { ...it, 货架: shelf, status, currentQty, afterQty, checked: true, disabled: false };
     }
 
     // outbound
     if (idx < 0) {
-      return { ...it, status: 'notfound', currentQty: 0, afterQty: null, checked: false, disabled: true };
+      return { ...it, 货架: shelf, status: 'notfound', currentQty: 0, afterQty: null, checked: false, disabled: true };
     }
     if (currentQty < qty) {
-      return { ...it, status: 'insufficient', currentQty, afterQty: null, checked: false, disabled: true };
+      return { ...it, 货架: shelf, status: 'insufficient', currentQty, afterQty: null, checked: false, disabled: true };
     }
     const afterQty = currentQty - qty;
     sim.set(idx, afterQty);
-    return { ...it, status: 'ok', currentQty, afterQty, checked: true, disabled: false };
+    return { ...it, 货架: shelf, status: 'ok', currentQty, afterQty, checked: true, disabled: false };
   });
 }
 
@@ -74,6 +77,8 @@ export async function POST(request) {
           inventory[existingIdx].数量 = Number(inventory[existingIdx].数量) + Number(incItem.数量);
           inventory[existingIdx].修改时间 = nowTime;
           inventory[existingIdx].修改人 = modifier;
+          // 入库时可修改货架（仅当提供了非空值）
+          if (incItem.货架) inventory[existingIdx].货架 = incItem.货架;
         } else {
           inventory.push({
             名称: incItem.名称 || '未知',
@@ -81,6 +86,7 @@ export async function POST(request) {
             数量: Number(incItem.数量) || 0,
             编号: incItem.编号 || '',
             一级分类: incItem.一级分类 || '默认',
+            货架: incItem.货架 || '',
             修改时间: nowTime,
             修改人: modifier,
           });
