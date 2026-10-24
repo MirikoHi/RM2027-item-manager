@@ -1,41 +1,81 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { Search, Plus, Upload, Download, RefreshCcw, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Boxes,
+  Database,
+  Download,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
+  KeyRound,
+  Layers3,
+  Moon,
+  Plus,
+  RefreshCcw,
+  Search,
+  Sun,
+  Tags,
+  TriangleAlert,
+  Upload,
+  User,
+  X,
+} from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { format } from 'date-fns';
+import InventoryCardList from '@/components/InventoryCardList';
+import InventoryTable from '@/components/InventoryTable';
+import ItemFormModal from '@/components/ItemFormModal';
+import OutboundDialog from '@/components/OutboundDialog';
+import PreviewModal from '@/components/PreviewModal';
+import StatTile from '@/components/StatTile';
+import ToastStack from '@/components/ToastStack';
+import { formatCount, LOW_STOCK_THRESHOLD } from '@/lib/format';
+
+const EMPTY_FORM = { 名称: '', 封装: '', 数量: 1, 编号: '', 一级分类: '', 货架: '' };
+const SEARCH_FIELDS = [
+  { key: '名称', label: '名称' },
+  { key: '编号', label: '编号' },
+  { key: '封装', label: '封装' },
+  { key: '一级分类', label: '分类' },
+];
+const EXPORT_HEADERS = ['名称', '封装', '数量', '编号', '一级分类', '货架', '修改时间', '修改人'];
 
 export default function InventoryDashboard() {
   const [data, setData] = useState([]);
   const [searchKey, setSearchKey] = useState('名称');
   const [searchWord, setSearchWord] = useState('');
+  const [lowOnly, setLowOnly] = useState(false);
   const [loading, setLoading] = useState(true);
 
   // 操作认证：修改人 + 密钥，两项都填写后才能执行出入库操作
   const [operator, setOperator] = useState('');
   const [secret, setSecret] = useState('');
+  const [showSecret, setShowSecret] = useState(false);
   const canOperate = Boolean(operator.trim() && secret.trim());
 
-  // 列表排序：点击表头切换 升序/降序
   const [sortKey, setSortKey] = useState(null);
   const [sortOrder, setSortOrder] = useState('asc');
 
+  const [toasts, setToasts] = useState([]);
+  const toastSeq = useRef(0);
+
   const [isFetchingRemote, setIsFetchingRemote] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // 控制单条入库弹窗的状态
+  // 控制单条入库 / 编辑弹窗
   const [showModal, setShowModal] = useState(false);
-  // 编辑模式：非 null 表示正在编辑该条目（特权操作人从“单项出库”进入）
   const [editTarget, setEditTarget] = useState(null);
-  const [manualForm, setManualForm] = useState({
-    名称: '',
-    封装: '',
-    数量: 1,
-    编号: '',
-    一级分类: '',
-    货架: ''
-  });
+  const [manualForm, setManualForm] = useState(EMPTY_FORM);
 
-  // 导入预览弹窗（null = 关闭），点击购物车入库/BOM出库后展示
+  // 导入预览弹窗（null = 关闭）
   const [preview, setPreview] = useState(null);
+
+  // 普通出库确认弹窗
+  const [outboundTarget, setOutboundTarget] = useState(null);
+  const [outboundQty, setOutboundQty] = useState(1);
+
+  const searchRef = useRef(null);
 
   // 预览编辑时的重算防抖、请求序号与最新值引用
   const previewRef = useRef(null);
@@ -47,23 +87,42 @@ export default function InventoryDashboard() {
   }, [preview]);
 
   // 卸载时清理重算定时器
-  useEffect(() => () => {
-    if (recomputeTimer.current) clearTimeout(recomputeTimer.current);
+  useEffect(
+    () => () => {
+      if (recomputeTimer.current) clearTimeout(recomputeTimer.current);
+    },
+    [],
+  );
+
+  const pushToast = useCallback((message, tone = 'success') => {
+    const id = ++toastSeq.current;
+    setToasts((list) => [...list.slice(-3), { id, message, tone }]);
   }, []);
 
-  // 使用 useCallback 包装，避免 useEffect 依赖警告
-  const fetchData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch('/api/inventory');
-      const json = await res.json();
-      if (json.success) setData(json.data);
-    } catch (error) {
-      console.error("加载数据失败:", error);
-    } finally {
-      setLoading(false);
-    }
+  const dismissToast = useCallback((id) => {
+    setToasts((list) => list.filter((toast) => toast.id !== id));
   }, []);
+
+  const fetchData = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const res = await fetch('/api/inventory');
+        const json = await res.json();
+        if (json.success) {
+          setData(json.data);
+        } else {
+          pushToast(json.message || '加载库存失败', 'error');
+        }
+      } catch (error) {
+        console.error('加载数据失败:', error);
+        pushToast('加载库存失败，请检查服务是否正常', 'error');
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [pushToast],
+  );
 
   useEffect(() => {
     const init = async () => {
@@ -72,53 +131,149 @@ export default function InventoryDashboard() {
     init();
   }, [fetchData]);
 
-  // 查询/模糊查询过滤
-  const filteredData = data.filter((item) =>
-    String(item[searchKey] || '').toLowerCase().includes(searchWord.toLowerCase())
+  // 按 “/” 快速聚焦搜索框
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target;
+      const isEditable =
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (isEditable) return;
+      event.preventDefault();
+      searchRef.current?.focus();
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  // 深浅色切换：直接操作 <html> 的 class，避免额外的主题状态与水合闪烁
+  const toggleTheme = () => {
+    const isDark = document.documentElement.classList.toggle('dark');
+    document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+    try {
+      localStorage.setItem('theme', isDark ? 'dark' : 'light');
+    } catch {
+      // 隐私模式下 localStorage 可能不可用，忽略即可
+    }
+  };
+
+  // 查询 / 低库存过滤
+  const keyword = searchWord.trim().toLowerCase();
+  const filteredData = useMemo(
+    () =>
+      data.filter((item) => {
+        const matchesKeyword =
+          !keyword || String(item[searchKey] ?? '').toLowerCase().includes(keyword);
+        const matchesLow = !lowOnly || (Number(item.数量) || 0) < LOW_STOCK_THRESHOLD;
+        return matchesKeyword && matchesLow;
+      }),
+    [data, searchKey, keyword, lowOnly],
   );
 
   // 排序后的列表：未点击表头时保持原始顺序
-  const sortedData = [...filteredData].sort((a, b) => {
-    if (!sortKey) return 0;
-    const va = a[sortKey];
-    const vb = b[sortKey];
-    let cmp;
-    if (typeof va === 'number' && typeof vb === 'number') {
-      cmp = va - vb;
-    } else {
-      cmp = String(va ?? '').localeCompare(String(vb ?? ''), 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+  const sortedData = useMemo(() => {
+    if (!sortKey) return filteredData;
+    return [...filteredData].sort((a, b) => {
+      const va = a[sortKey];
+      const vb = b[sortKey];
+      let cmp;
+      if (typeof va === 'number' && typeof vb === 'number') {
+        cmp = va - vb;
+      } else {
+        cmp = String(va ?? '').localeCompare(String(vb ?? ''), 'zh-Hans-CN', {
+          numeric: true,
+          sensitivity: 'base',
+        });
+      }
+      return sortOrder === 'asc' ? cmp : -cmp;
+    });
+  }, [filteredData, sortKey, sortOrder]);
+
+  const stats = useMemo(() => {
+    const sku = data.length;
+    let totalQty = 0;
+    let lowStock = 0;
+    const categoryCounts = new Map();
+
+    for (const item of data) {
+      const quantity = Number(item.数量) || 0;
+      totalQty += quantity;
+      if (quantity < LOW_STOCK_THRESHOLD) lowStock += 1;
+      const category = String(item.一级分类 || '').trim() || '未分类';
+      categoryCounts.set(category, (categoryCounts.get(category) || 0) + 1);
     }
-    return sortOrder === 'asc' ? cmp : -cmp;
-  });
+
+    const topCategory = [...categoryCounts.entries()].sort((a, b) => b[1] - a[1])[0];
+
+    return {
+      sku,
+      totalQty,
+      lowStock,
+      lowPct: sku ? Math.round((lowStock / sku) * 100) : 0,
+      averageQty: sku ? Math.round(totalQty / sku) : 0,
+      categoryCount: categoryCounts.size,
+      topCategory: topCategory?.[0] || '',
+      topCategoryCount: topCategory?.[1] || 0,
+    };
+  }, [data]);
 
   // 点击表头：同列切换升降序，新列默认升序
   const handleSort = (key) => {
     if (sortKey === key) {
-      setSortOrder((o) => (o === 'asc' ? 'desc' : 'asc'));
+      setSortOrder((order) => (order === 'asc' ? 'desc' : 'asc'));
     } else {
       setSortKey(key);
       setSortOrder('asc');
     }
   };
 
-  // 统一提交出入库数据到API
+  // 统一提交出入库数据到 API
   const submitAction = async (action, items) => {
-    const res = await fetch('/api/inventory/action', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, items, operator, secret }),
-    });
-    const result = await res.json();
-    if (result.success) {
-      alert(`${action === 'inbound' ? '入库' : action === 'edit' ? '保存' : '出库'}成功！`);
-      fetchData();
-    } else {
-      alert(`失败:\n${result.errors ? result.errors.join('\n') : result.message}`);
+    const labels = { inbound: '入库', outbound: '出库', edit: '保存' };
+    const label = labels[action] || '操作';
+    setIsSubmitting(true);
+
+    try {
+      const res = await fetch('/api/inventory/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, items, operator, secret }),
+      });
+      const result = await res.json().catch(() => ({}));
+
+      if (result.success) {
+        pushToast(result.message || `${label}成功`, 'success');
+        await fetchData(true);
+        return true;
+      }
+
+      const detail =
+        Array.isArray(result.errors) && result.errors.length
+          ? result.errors.join('\n')
+          : result.message || '未知错误';
+      pushToast(`${label}失败：${detail}`, 'error');
+      return false;
+    } catch (error) {
+      console.error(`${label}失败:`, error);
+      pushToast('网络请求失败，请稍后重试', 'error');
+      return false;
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   // 单项出库：特权操作人弹出编辑弹窗（权限由后端判断），否则询问数量
   const handleOutboundOne = async (item) => {
+    if (!canOperate) {
+      pushToast('请先填写操作人员与密钥', 'info');
+      return;
+    }
+
     let privileged = false;
     try {
       const res = await fetch('/api/inventory/privilege', {
@@ -128,7 +283,7 @@ export default function InventoryDashboard() {
       });
       const json = await res.json();
       privileged = Boolean(json.privileged);
-    } catch (error) {
+    } catch {
       privileged = false;
     }
 
@@ -146,8 +301,26 @@ export default function InventoryDashboard() {
       return;
     }
 
-    const qty = prompt(`出库 ${item.名称} 的数量:`);
-    if (qty && !isNaN(qty) && Number(qty) > 0) submitAction('outbound', [{ ...item, 数量: Number(qty) }]);
+    setOutboundQty(1);
+    setOutboundTarget(item);
+  };
+
+  const confirmOutbound = async () => {
+    if (!outboundTarget) return;
+    const quantity = Number(outboundQty);
+    const current = Number(outboundTarget.数量) || 0;
+
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      pushToast('出库数量必须大于 0', 'error');
+      return;
+    }
+    if (quantity > current) {
+      pushToast('出库数量不能超过当前库存', 'error');
+      return;
+    }
+
+    const ok = await submitAction('outbound', [{ ...outboundTarget, 数量: quantity }]);
+    if (ok) setOutboundTarget(null);
   };
 
   // 请求后端生成导入预览（匹配与数量变更计算在服务端 action 路由完成）
@@ -160,652 +333,632 @@ export default function InventoryDashboard() {
         body: JSON.stringify({ action, items, preview: true }),
       });
       const result = await res.json();
+
       if (seq !== previewSeq.current) return; // 已有更新的请求，丢弃旧结果
       if (result.success && result.data) {
-        setPreview((p) => {
-          const oldItems = preserveChecked ? p?.items || [] : [];
+        setPreview((previous) => {
+          const oldItems = preserveChecked ? previous?.items || [] : [];
           // 重算后保留用户已勾选状态（仅当该条目仍可操作时）
-          const newItems = result.data.map((ni, i) => ({
-            ...ni,
-            checked: oldItems[i] ? oldItems[i].checked && !ni.disabled : ni.checked,
+          const newItems = result.data.map((item, index) => ({
+            ...item,
+            checked: oldItems[index] ? oldItems[index].checked && !item.disabled : item.checked,
           }));
           return {
             action,
-            title: action === 'inbound' ? '购物车入库预览' : 'BOM出库预览',
+            title: action === 'inbound' ? '购物车入库预览' : 'BOM 出库预览',
             items: newItems,
           };
         });
       } else {
-        alert(result.message || '预览生成失败，请重试');
+        pushToast(result.message || '预览生成失败，请重试', 'error');
       }
-    } catch (error) {
-      if (seq === previewSeq.current) alert('网络请求失败');
+    } catch {
+      if (seq === previewSeq.current) pushToast('网络请求失败，请稍后重试', 'error');
     }
   };
 
   // 编辑预览条目字段：更新本地值，并延迟重算数量变更
-  const updatePreviewField = (idx, field, value) => {
-    setPreview((p) => {
-      if (!p) return p;
-      const items = p.items.map((it, i) => (i === idx ? { ...it, [field]: value } : it));
-      return { ...p, items };
+  const updatePreviewField = (index, field, value) => {
+    setPreview((previous) => {
+      if (!previous) return previous;
+      const items = previous.items.map((item, i) =>
+        i === index ? { ...item, [field]: value } : item,
+      );
+      return { ...previous, items };
     });
     if (recomputeTimer.current) clearTimeout(recomputeTimer.current);
     recomputeTimer.current = setTimeout(() => {
-      const p = previewRef.current;
-      if (p) fetchPreview(p.action, p.items, true);
+      const currentPreview = previewRef.current;
+      if (currentPreview) fetchPreview(currentPreview.action, currentPreview.items, true);
     }, 350);
   };
 
-  // 变更文案
-  const deltaText = (it) => {
-    if (it.status === 'insufficient') return `需求${Number(it.数量) || 0} · 现有${it.currentQty}`;
-    if (it.status === 'notfound') return '';
-    return `${it.currentQty} > ${it.afterQty}`;
-  };
-
-  // 预览字段是否可编辑：入库全部可编辑，出库仅数量可编辑
-  const isPreviewFieldEditable = (field) => preview?.action === 'inbound' || field === '数量';
-  const previewFieldClass = (field) =>
-    `input-dark w-full min-h-8 px-2 py-1 text-xs${isPreviewFieldEditable(field) ? '' : ' cursor-not-allowed opacity-80'}`;
-
   // 切换某条勾选（禁用条目不可勾选）
-  const togglePreviewItem = (idx) => {
-    setPreview((p) => {
-      if (!p) return p;
-      const items = p.items.map((it, i) => (i === idx && !it.disabled ? { ...it, checked: !it.checked } : it));
-      return { ...p, items };
+  const togglePreviewItem = (index) => {
+    setPreview((previous) => {
+      if (!previous) return previous;
+      const items = previous.items.map((item, i) =>
+        i === index && !item.disabled ? { ...item, checked: !item.checked } : item,
+      );
+      return { ...previous, items };
     });
   };
 
   // 全选 / 全不选（跳过禁用条目）
   const togglePreviewAll = () => {
-    setPreview((p) => {
-      if (!p) return p;
-      const allOn = p.items.every((it) => it.disabled || it.checked);
-      const items = p.items.map((it) => (it.disabled ? it : { ...it, checked: !allOn }));
-      return { ...p, items };
+    setPreview((previous) => {
+      if (!previous) return previous;
+      const allOn = previous.items.every((item) => item.disabled || item.checked);
+      const items = previous.items.map((item) =>
+        item.disabled ? item : { ...item, checked: !allOn },
+      );
+      return { ...previous, items };
     });
   };
 
   // 确认提交：仅提交勾选条目
-  const confirmPreview = () => {
+  const confirmPreview = async () => {
     if (!preview) return;
-    const checked = preview.items.filter((it) => it.checked);
+    const checked = preview.items.filter((item) => item.checked);
     if (checked.length === 0) {
-      alert('请至少勾选一条');
+      pushToast('请至少勾选一条', 'info');
       return;
     }
-    const safe = checked.map(({ 名称, 封装, 数量, 编号, 一级分类, 货架 }) => ({ 名称, 封装, 数量, 编号, 一级分类, 货架 }));
-    setPreview(null);
-    submitAction(preview.action, safe);
+    const safe = checked.map(({ 名称, 封装, 数量, 编号, 一级分类, 货架 }) => ({
+      名称,
+      封装,
+      数量,
+      编号,
+      一级分类,
+      货架,
+    }));
+    const ok = await submitAction(preview.action, safe);
+    if (ok) setPreview(null);
   };
 
-  // Excel解析：入库文件映射
-  const handleInboundExcel = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  // 读取 Excel 第一个工作表，解析失败时给出可读提示
+  const readExcelRows = (file, onRows) => {
     const reader = new FileReader();
-    reader.onload = (evt) => {
-      const bstr = evt.target?.result;
-      const wb = XLSX.read(bstr, { type: 'binary' });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      const rawData = XLSX.utils.sheet_to_json(ws);
-      
-      const mappedItems = rawData.map(row => ({
-        名称: row['商品型号'] || row['名称'],
-        封装: row['封装规格'] || row['封装'],
-        数量: row['购买数量'] || row['数量'],
-        编号: row['商品编号'] || row['物料编码'] || row['编号'],
-        一级分类: row['商品分类']?.split('/')[0] || '未分类',
-      })).filter(i => i.名称 && i.数量);
+    reader.onload = (event) => {
+      try {
+        const workbook = XLSX.read(event.target?.result, { type: 'binary' });
+        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+        onRows(XLSX.utils.sheet_to_json(sheet));
+      } catch (error) {
+        console.error('Excel 解析失败:', error);
+        pushToast('文件解析失败，请确认是有效的 Excel 文件', 'error');
+      }
+    };
+    reader.onerror = () => pushToast('文件读取失败，请重试', 'error');
+    reader.readAsBinaryString(file);
+  };
+
+  // Excel 解析：购物车入库映射
+  const handleInboundExcel = (event) => {
+    const input = event.target;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+
+    readExcelRows(file, (rawData) => {
+      const mappedItems = rawData
+        .map((row) => ({
+          名称: row['商品型号'] || row['名称'],
+          封装: row['封装规格'] || row['封装'],
+          数量: row['购买数量'] || row['数量'],
+          编号: row['商品编号'] || row['物料编码'] || row['编号'],
+          一级分类: String(row['商品分类'] ?? '').split('/')[0] || '未分类',
+        }))
+        .filter((item) => item.名称 && item.数量);
 
       if (mappedItems.length > 0) {
         fetchPreview('inbound', mappedItems);
       } else {
-        alert('未识别到有效的购物车');
+        pushToast('未识别到有效的购物车文件', 'error');
       }
-    };
-    reader.readAsBinaryString(file);
-    e.target.value = ''; 
+    });
   };
 
-  // Excel解析：出库(BOM)映射
-  const handleOutboundExcel = (e) => {
-    const file = e.target.files?.[0];
+  // Excel 解析：BOM 出库映射
+  const handleOutboundExcel = (event) => {
+    const input = event.target;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      const bstr = evt.target?.result;
-      const wb = XLSX.read(bstr, { type: 'binary' });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      const rawData = XLSX.utils.sheet_to_json(ws);
 
-      const mappedItems = rawData.map(row => ({
-        名称: row['Device'] || row['Name'] || row['名称'],
-        数量: row['Quantity'] || row['数量'],
-        编号: row['Supplier Part'] || row['Manufacturer Part'] || row['编号'],
-        封装: row['Footprint'] || row['封装'],
-        一级分类: row['Secondary Category'] || row['分类']?.split('/')[0] || ''
-      })).filter(i => i.名称 && i.数量);
+    readExcelRows(file, (rawData) => {
+      const mappedItems = rawData
+        .map((row) => ({
+          名称: row.Device || row.Name || row['名称'],
+          数量: row.Quantity || row['数量'],
+          编号: row['Supplier Part'] || row['Manufacturer Part'] || row['编号'],
+          封装: row.Footprint || row['封装'],
+          一级分类:
+            row['Secondary Category'] || String(row['分类'] ?? '').split('/')[0] || '',
+        }))
+        .filter((item) => item.名称 && item.数量);
 
       if (mappedItems.length > 0) {
         fetchPreview('outbound', mappedItems);
       } else {
-        alert('未识别到有效的BOM表');
+        pushToast('未识别到有效的 BOM 表', 'error');
       }
-    };
-    reader.readAsBinaryString(file);
-    e.target.value = '';
+    });
   };
 
-  // 提交单条入库表单
-  const handleManualSubmit = () => {
-    if (!(manualForm.名称.trim() || manualForm.编号.trim())) {
-      alert('元件名称或编号不能为空');
-      return;
-    }
-    if (manualForm.数量 <= 0) {
-      alert('数量必须大于0');
-      return;
-    }
+  const openCreateModal = () => {
+    setEditTarget(null);
+    setManualForm(EMPTY_FORM);
+    setShowModal(true);
+  };
 
-    if (editTarget) {
-      // 编辑模式：提交原标识 + 新值，由后端校验权限并落库
-      submitAction('edit', [{
-        原编号: editTarget.编号,
-        原名称: editTarget.名称,
-        原封装: editTarget.封装,
-        ...manualForm,
-      }]);
-    } else {
-      submitAction('inbound', [{ ...manualForm }]);
-    }
-
+  const closeItemModal = () => {
     setShowModal(false);
     setEditTarget(null);
-    setManualForm({名称: '', 封装: '', 数量: 1, 编号: '', 一级分类: '', 货架: ''});
+  };
+
+  // 提交单条入库 / 编辑表单
+  const handleManualSubmit = async () => {
+    const name = String(manualForm.名称 || '').trim();
+    const code = String(manualForm.编号 || '').trim();
+    if (!name && !code) {
+      pushToast('元件名称或编号不能为空', 'error');
+      return;
+    }
+    const quantity = Number(manualForm.数量);
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      pushToast('数量必须大于 0', 'error');
+      return;
+    }
+
+    const payload = { ...manualForm, 名称: name, 编号: code, 数量: quantity };
+    const ok = editTarget
+      ? await submitAction('edit', [
+          {
+            原编号: editTarget.编号,
+            原名称: editTarget.名称,
+            原封装: editTarget.封装,
+            ...payload,
+          },
+        ])
+      : await submitAction('inbound', [payload]);
+
+    if (ok) {
+      setShowModal(false);
+      setEditTarget(null);
+      setManualForm(EMPTY_FORM);
+    }
   };
 
   // 联网获取立创数据
   const handleFetchRemoteData = async () => {
-    if (!manualForm.编号) {
-      alert('请先输入物料编号 (如 C10000)');
+    const code = String(manualForm.编号 || '').trim();
+    if (!code) {
+      pushToast('请先输入物料编号，如 C10000', 'info');
       return;
     }
-    
+
     setIsFetchingRemote(true);
     try {
-      const res = await fetch(`/api/lcsc?code=${encodeURIComponent(manualForm.编号)}`);
-      const json = await res.json();
-      
+      const res = await fetch(`/api/lcsc?code=${encodeURIComponent(code)}`);
+      const json = await res.json().catch(() => ({}));
+
       if (json.success && json.data) {
-        setManualForm(prev => ({
-          ...prev,
-          名称: json.data.名称 || prev.名称,
-          封装: json.data.封装 || prev.封装,
-          一级分类: json.data.一级分类 || prev.一级分类
+        setManualForm((previous) => ({
+          ...previous,
+          名称: json.data.名称 || previous.名称,
+          封装: json.data.封装 || previous.封装,
+          一级分类: json.data.一级分类 || previous.一级分类,
         }));
+        pushToast(`已获取 ${code} 的元件信息`, 'success');
       } else {
-        alert(json.message || '获取失败，请手动填写');
+        pushToast(json.message || '获取失败，请手动填写', 'error');
       }
-    } catch (error) {
-      alert('网络请求失败');
+    } catch {
+      pushToast('网络请求失败，请稍后重试', 'error');
     } finally {
       setIsFetchingRemote(false);
     }
   };
 
-  // 预览弹窗统计（派生值）
-  const previewTotal = preview?.items.length || 0;
-  const previewChecked = preview?.items.filter((it) => it.checked).length || 0;
-  const previewOk = preview?.items.filter((it) => it.status === 'ok').length || 0;
-  const previewNew = preview?.items.filter((it) => it.status === 'new').length || 0;
-  const previewShort = preview?.items.filter((it) => it.status === 'insufficient').length || 0;
-  const previewMiss = preview?.items.filter((it) => it.status === 'notfound').length || 0;
+  const copyCode = async (code) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      pushToast(`已复制编号 ${code}`, 'info');
+    } catch {
+      pushToast('复制失败，请手动选择编号', 'error');
+    }
+  };
 
-  // 桌面表格列定义：label 显示名，key 排序字段，width 列宽（table-fixed 固定百分比）
-  const columns = [
-    { label: '名称', key: '名称', width: 'w-[14%]' },
-    { label: '封装', key: '封装', width: 'w-[10%]' },
-    { label: '数量', key: '数量', width: 'w-[7%]' },
-    { label: '编号', key: '编号', width: 'w-[12%]' },
-    { label: '分类', key: '一级分类', width: 'w-[11%]' },
-    { label: '货架', key: '货架', width: 'w-[10%]' },
-    { label: '修改时间', key: '修改时间', width: 'w-[12%]' },
-    { label: '修改人', key: '修改人', width: 'w-[12%]' },
-  ];
+  const exportList = () => {
+    if (sortedData.length === 0) {
+      pushToast('当前没有可导出的物料', 'info');
+      return;
+    }
+
+    try {
+      const rows = sortedData.map(
+        ({ 名称, 封装, 数量, 编号, 一级分类, 货架, 修改时间, 修改人 }) => ({
+          名称,
+          封装,
+          数量,
+          编号,
+          一级分类,
+          货架,
+          修改时间,
+          修改人,
+        }),
+      );
+      const sheet = XLSX.utils.json_to_sheet(rows, { header: EXPORT_HEADERS });
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, sheet, '物料库');
+      XLSX.writeFile(workbook, `物料库_${format(new Date(), 'yyyyMMdd_HHmm')}.xlsx`);
+      pushToast(`已导出 ${rows.length} 条物料`);
+    } catch (error) {
+      console.error('导出失败:', error);
+      pushToast('导出失败，请重试', 'error');
+    }
+  };
+
+  const clearFilters = () => {
+    setSearchWord('');
+    setLowOnly(false);
+  };
 
   return (
-    // 响应式：p-4 适配手机，md:p-8 适配桌面
-    <div className="min-h-dvh w-full p-4 md:p-8 max-w-[1580px] mx-auto space-y-4 md:space-y-6 relative">
-      
-      {/* 头部区域 响应式：手机端纵向排列，桌面端横向排列 */}
-      <header className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4 pb-4 border-b border-[#30363d]">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-white mb-2">苍穹硬件组物料库</h1>
-          <p className="text-sm md:text-base text-[#8b949e]">基于 Next.js 的 xlsx 资产管理</p>
-        </div>
-        <div className="flex w-full md:w-auto md:justify-end">
-          <button onClick={fetchData} className="btn btn-default w-full md:w-auto">
-            <RefreshCcw size={16} /> 刷新
-          </button>
+    <div className="relative min-h-dvh">
+      <div className="app-bg" aria-hidden="true" />
+
+      <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg-glass)] backdrop-blur-xl">
+        <div className="mx-auto flex max-w-[1480px] items-center justify-between gap-3 px-4 py-3 md:px-8 md:py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="logo-mark flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
+              <Boxes size={20} strokeWidth={1.9} />
+            </div>
+            <div className="min-w-0">
+              <h1 className="truncate text-base font-semibold tracking-tight text-strong md:text-lg">
+                苍穹硬件组物料库
+              </h1>
+              <p className="hidden items-center gap-1.5 text-[11px] text-muted sm:flex">
+                本地 xlsx 库存管理
+                <span className="text-[var(--border-strong)]">/</span>
+                <span className="inline-flex items-center gap-1">
+                  <Database size={10} /> item.xlsx
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="hidden max-w-[16rem] items-center gap-1.5 truncate rounded-full border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-muted lg:inline-flex">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
+              {loading ? '正在同步物料库…' : `已载入 ${formatCount(data.length)} 种物料`}
+            </span>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="icon-btn"
+              title="切换深浅色模式"
+              aria-label="切换深浅色模式"
+            >
+              <Sun size={17} className="hidden dark:block" />
+              <Moon size={17} className="block dark:hidden" />
+            </button>
+            <button
+              type="button"
+              onClick={() => fetchData()}
+              className="icon-btn disabled:cursor-not-allowed disabled:opacity-50"
+              title="刷新物料库"
+              aria-label="刷新物料库"
+              disabled={loading}
+            >
+              <RefreshCcw size={17} className={loading ? 'animate-spin' : ''} />
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* 操作控制面板 响应式：复杂折叠 */}
-      <div className="panel p-4 flex flex-col lg:flex-row gap-4 justify-between items-start lg:items-center">
-        {/* 查询功能区 */}
-        <div className="flex flex-col sm:flex-row gap-2 w-full lg:w-auto">
-          <select 
-            className="input-dark w-full sm:w-32"
-            value={searchKey}
-            onChange={(e) => setSearchKey(e.target.value)}
-          >
-            {['名称', '编号', '封装', '一级分类'].map(k => <option key={k} value={k}>{k}</option>)}
-          </select>
-          <div className="relative flex-1 sm:w-64">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8b949e]" size={16} />
-            <input
-              type="text"
-              className="input-dark w-full pl-9"
-              placeholder="搜索..."
-              value={searchWord}
-              onChange={(e) => setSearchWord(e.target.value)}
-            />
-          </div>
-          <input
-            type="text"
-            className="input-dark w-full sm:w-32"
-            placeholder="操作人员"
-            value={operator}
-            onChange={(e) => setOperator(e.target.value)}
+      <main className="mx-auto max-w-[1480px] space-y-4 px-4 pb-14 pt-5 md:space-y-5 md:px-8 md:pt-7">
+        <section className="grid grid-cols-2 gap-3 md:grid-cols-4" aria-label="库存概览">
+          <StatTile
+            icon={Boxes}
+            tone="accent"
+            label="物料种类"
+            value={formatCount(stats.sku)}
+            hint={stats.sku ? `覆盖 ${stats.categoryCount} 个分类` : '暂无物料'}
           />
-          <input
-            type="text"
-            className="input-dark w-full sm:w-[35%]"
-            placeholder="密钥"
-            value={secret}
-            onChange={(e) => setSecret(e.target.value)}
+          <StatTile
+            icon={Layers3}
+            tone="cyan"
+            label="库存总量"
+            value={formatCount(stats.totalQty)}
+            hint={stats.sku ? `平均每项 ${formatCount(stats.averageQty)} 件` : '暂无库存'}
           />
-        </div>
+          <StatTile
+            icon={TriangleAlert}
+            tone="warning"
+            label="低库存物料"
+            value={formatCount(stats.lowStock)}
+            hint={
+              stats.sku
+                ? `低于 ${LOW_STOCK_THRESHOLD} 件 · 占 ${stats.lowPct}%`
+                : '暂无物料'
+            }
+            meter={stats.lowPct}
+          />
+          <StatTile
+            icon={Tags}
+            tone="violet"
+            label="分类数量"
+            value={formatCount(stats.categoryCount)}
+            hint={
+              stats.topCategory
+                ? `最大分类 ${stats.topCategory} · ${stats.topCategoryCount} 项`
+                : '暂无分类'
+            }
+          />
+        </section>
 
-        {/* 按钮操作区 响应式：手机端换行铺满 */}
-        <div className="grid grid-cols-3 gap-3 w-full lg:flex lg:flex-row lg:w-auto lg:justify-end">
-          <input type="file" accept=".xlsx,.xls" id="inboundFile" className="hidden" onChange={handleInboundExcel} />
-          <input type="file" accept=".xlsx,.xls,.csv" id="outboundFile" className="hidden" onChange={handleOutboundExcel} />
-
-          <button
-            onClick={() => { setEditTarget(null); setShowModal(true); }}
-            disabled={!canOperate}
-            title={canOperate ? '' : '请先填写修改人和密钥'}
-            className="btn btn-primary w-full lg:w-auto lg:whitespace-nowrap flex text-xs sm:text-sm px-2 sm:px-3 disabled:opacity-50"
-          >
-            <Plus size={16}/>单条入库
-          </button>
-
-          <label
-            htmlFor="inboundFile"
-            title={canOperate ? '' : '请先填写修改人和密钥'}
-            className={`btn btn-default w-full lg:w-auto lg:whitespace-nowrap flex text-center text-xs sm:text-sm px-2 sm:px-3 ${
-              canOperate ? 'cursor-pointer' : 'pointer-events-none opacity-50 cursor-not-allowed select-none'
-            }`}
-          >
-            <Download size={16} className="text-[#58a6ff]"/>购物车入库
-          </label>
-
-          <label
-            htmlFor="outboundFile"
-            title={canOperate ? '' : '请先填写修改人和密钥'}
-            className={`btn btn-default w-full lg:w-auto lg:whitespace-nowrap flex text-center text-xs sm:text-sm px-2 sm:px-3 ${
-              canOperate ? 'cursor-pointer' : 'pointer-events-none opacity-50 cursor-not-allowed select-none'
-            }`}
-          >
-            <Upload size={16} className="text-[#ff7b72]"/>BOM出库
-          </label>
-        </div>
-      </div>
-
-      {/* 数据列表：手机端卡片视图，桌面端表格 */}
-      {/* 手机端卡片（md 以下上下滑动，避免横向滚动） */}
-      <div className="space-y-3 md:hidden">
-        {loading ? (
-          <div className="panel p-8 text-center text-[#8b949e]">加载中...</div>
-        ) : filteredData.length === 0 ? (
-          <div className="panel p-8 text-center text-[#8b949e]">未找到匹配的物料</div>
-        ) : (
-          sortedData.map((item, idx) => (
-            <div key={idx} className="panel p-4">              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <div className="font-medium text-white text-base truncate">{item.名称}</div>
-                  <div className="mt-1.5 space-y-0.5 text-xs text-[#8b949e]">
-                    <div>编号：{item.编号 || '-'}</div>
-                    <div>封装：{item.封装 || '-'}</div>
-                    <div>分类：{item.一级分类 || '-'}</div>
-                    <div>货架：{item.货架 || '-'}</div>
-                    {item.修改时间 && <div>修改：{item.修改时间} {item.修改人 || ''}</div>}
-                  </div>
-                </div>
-                <div className="flex flex-col items-end gap-2 flex-shrink-0">
-                  <span className={`px-2 py-1 rounded text-xs font-mono ${item.数量 < 10 ? 'bg-[#da3633] text-white' : 'bg-[#238636] text-white'}`}>
-                    {item.数量}
-                  </span>
+        <section className="panel p-3 md:p-4" aria-label="查询与操作">
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
+            <div className="relative min-w-0 flex-1">
+              <Search className="input-icon" size={16} />
+              <input
+                ref={searchRef}
+                type="text"
+                className="input-dark pl-9 pr-16"
+                placeholder="搜索物料…"
+                value={searchWord}
+                onChange={(event) => setSearchWord(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') setSearchWord('');
+                }}
+                aria-label="搜索物料"
+              />
+              <div className="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1">
+                {searchWord ? (
                   <button
-                    onClick={() => handleOutboundOne(item)}
-                    className="text-[#ff7b72] hover:text-white hover:underline text-xs"
-                  >
-                    单项出库
-                  </button>
-                </div>
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-
-      {/* 桌面端表格（md 及以上） */}
-      <div className="panel overflow-hidden hidden md:block">
-        <div className="overflow-x-auto overscroll-x-contain [-webkit-overflow-scrolling:touch]">
-          <table className="w-full text-left border-collapse table-fixed">
-            <thead>
-              <tr>
-                {columns.map((col) => {
-                  const active = sortKey === col.key;
-                  return (
-                    <th
-                      key={col.key}
-                      onClick={() => handleSort(col.key)}
-                      title="点击排序"
-                      className={`table-header ${col.width} cursor-pointer select-none transition-colors ${
-                        active ? 'text-[#58a6ff]' : 'hover:text-[#c9d1d9]'
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-1">
-                        {col.label}
-                        {active && <span className="text-[10px] leading-none">{sortOrder === 'asc' ? '▲' : '▼'}</span>}
-                      </span>
-                    </th>
-                  );
-                })}
-                <th className="table-header w-[12%] sticky right-0 z-10 bg-[#161b22] shadow-[-4px_0_10px_rgba(0,0,0,0.15)]">操作</th>
-              </tr>
-            </thead>
-            <tbody className="bg-[#0d1117] divide-y divide-[#30363d]">
-              {loading ? (
-                <tr><td colSpan="9" className="text-center py-8 text-[#8b949e]">加载中...</td></tr>
-              ) : filteredData.length === 0 ? (
-                <tr><td colSpan="9" className="text-center py-8 text-[#8b949e]">未找到匹配的物料</td></tr>
-              ) : (
-                sortedData.map((item, idx) => (
-                  <tr key={idx} className="hover:bg-[#161b22] transition-colors">
-                    <td className="table-cell font-medium text-white" title={item.名称}>{item.名称}</td>
-                    <td className="table-cell" title={item.封装}>{item.封装 || '-'}</td>
-                    <td className="table-cell font-mono">
-                      <span className={`px-2 py-1 rounded text-xs ${item.数量 < 10 ? 'bg-[#da3633] text-white' : 'bg-[#238636] text-white'}`}>
-                        {item.数量}
-                      </span>
-                    </td>
-                    <td className="table-cell text-[#8b949e]" title={item.编号}>{item.编号 || '-'}</td>
-                    <td className="table-cell text-xs text-[#8b949e]" title={item.一级分类}>{item.一级分类 || '-'}</td>
-                    <td className="table-cell text-xs text-[#8b949e]" title={item.货架}>{item.货架 || '-'}</td>
-                    <td className="table-cell text-xs text-[#8b949e]" title={item.修改时间}>{item.修改时间 || '-'}</td>
-                    <td className="table-cell text-[#8b949e]" title={item.修改人}>{item.修改人 || '-'}</td>
-                    <td className="table-cell sticky right-0 z-10 bg-[#0d1117] hover:bg-[#161b22] md:bg-transparent shadow-[-4px_0_10px_rgba(0,0,0,0.2)] md:shadow-none">
-                      <button
-                        onClick={() => handleOutboundOne(item)}
-                        className="text-[#ff7b72] hover:text-white hover:underline text-xs"
-                      >
-                        单项出库
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* 单条入库弹窗 (Modal) */}
-      {showModal && (
-        // 响应式：p-4 保证在小屏幕上有外边距不会贴死屏幕边缘
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="panel w-full max-w-md p-6 max-h-[90dvh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex justify-between items-center mb-6">
-              <h2 className="text-xl font-bold text-white">{editTarget ? '编辑物料' : '单条物料入库'}</h2>
-              <button onClick={() => { setShowModal(false); setEditTarget(null); }} className="text-[#8b949e] hover:text-white transition-colors">
-                <X size={20} />
-              </button>
-            </div>
-            
-            {/* 调整后的表单输入流 */}
-            <div className="space-y-4">
-              
-              {/* 【需求修改】：编号移到了最上面，并整合了立创联网获取功能 */}
-              <div>
-                <label className="block text-sm font-medium text-[#8b949e] mb-1">
-                  编号 (支持立创编号)
-                </label>
-                <div className="flex gap-2">
-                  <input 
-                    type="text" 
-                    className="input-dark w-full" 
-                    placeholder="如: C1591" 
-                    value={manualForm.编号}
-                    onChange={(e) => setManualForm({...manualForm, 编号: e.target.value})}
-                  />
-                  <button 
                     type="button"
-                    onClick={handleFetchRemoteData}
-                    disabled={isFetchingRemote || !manualForm.编号}
-                    className={`px-3 py-1.5 text-sm font-medium rounded-md border transition-colors whitespace-nowrap
-                      ${isFetchingRemote || !manualForm.编号 
-                        ? 'bg-[#21262d] border-[#30363d] text-[#8b949e] cursor-not-allowed' 
-                        : 'bg-[#1f6feb] border-[#388bfd] text-white hover:bg-[#388bfd]'
-                      }`}
+                    onClick={() => setSearchWord('')}
+                    className="icon-btn icon-btn-ghost h-7 w-7"
+                    aria-label="清空搜索"
                   >
-                    {isFetchingRemote ? '获取中...' : '联网获取'}
+                    <X size={14} />
                   </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-[#8b949e] mb-1">名称</label>
-                <input 
-                  type="text" 
-                  className="input-dark w-full" 
-                  placeholder="例如: 10k电阻" 
-                  value={manualForm.名称}
-                  onChange={(e) => setManualForm({...manualForm, 名称: e.target.value})}
-                />
-              </div>
-              
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-[#8b949e] mb-1">封装</label>
-                  <input 
-                    type="text" 
-                    className="input-dark w-full" 
-                    placeholder="例如: 0603" 
-                    value={manualForm.封装}
-                    onChange={(e) => setManualForm({...manualForm, 封装: e.target.value})}
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-[#8b949e] mb-1">数量 (必填)</label>
-                  <input 
-                    type="number" 
-                    min="1"
-                    className="input-dark w-full" 
-                    value={manualForm.数量}
-                    onChange={(e) => setManualForm({...manualForm, 数量: Number(e.target.value)})}
-                  />
-                </div>
-              </div>
-              
-              <div>
-                <label className="block text-sm font-medium text-[#8b949e] mb-1">一级分类</label>
-                <input
-                  type="text"
-                  className="input-dark w-full"
-                  placeholder="例如: 电阻"
-                  value={manualForm.一级分类}
-                  onChange={(e) => setManualForm({...manualForm, 一级分类: e.target.value})}
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-[#8b949e] mb-1">货架</label>
-                <input
-                  type="text"
-                  className="input-dark w-full"
-                  placeholder="例如: A-3"
-                  value={manualForm.货架}
-                  onChange={(e) => setManualForm({...manualForm, 货架: e.target.value})}
-                />
+                ) : (
+                  <kbd className="kbd hidden sm:inline-flex">/</kbd>
+                )}
               </div>
             </div>
 
-            <div className="flex justify-end gap-3 mt-8">
-              <button className="btn btn-default" onClick={() => { setShowModal(false); setEditTarget(null); }}>取消</button>
-              <button className="btn btn-primary" onClick={handleManualSubmit}>{editTarget ? '保存修改' : '确认入库'}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 导入预览弹窗（购物车入库 / BOM出库） */}
-      {preview && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="panel w-full max-w-lg p-6 max-h-[90dvh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex justify-between items-center mb-4">
-              <h2 className="text-xl font-bold text-white">{preview.title}</h2>
-              <button onClick={() => setPreview(null)} className="text-[#8b949e] hover:text-white transition-colors">
-                <X size={20} />
-              </button>
-            </div>
-
-            {/* 汇总条：全选 + 统计 */}
-            <div className="flex items-center justify-between gap-3 mb-3 text-sm text-[#8b949e]">
-              <label className="flex items-center gap-2 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  className="size-4 accent-[#58a6ff]"
-                  checked={preview.items.every((it) => it.disabled || it.checked)}
-                  onChange={togglePreviewAll}
-                />
-                全选
-              </label>
-              <span className="text-right">
-                {preview.action === 'inbound'
-                  ? `新增 ${previewNew} · 已存在 ${previewOk}`
-                  : `可出库 ${previewOk} · 缺货 ${previewShort} · 未找到 ${previewMiss}`}
-                <span className="ml-2 text-[#c9d1d9]">已勾选 {previewChecked}/{previewTotal}</span>
-              </span>
-            </div>
-
-            {/* 条目列表 */}
-            <div className="space-y-2 max-h-[50vh] overflow-y-auto pr-1">
-              {preview.items.map((it, idx) => (
-                <div
-                  key={idx}
-                  className={`flex items-start gap-2.5 p-3 rounded-md border bg-[#0d1117] transition-colors ${
-                    it.disabled ? 'border-[#da3633]/40' : 'border-[#30363d]'
-                  }`}
+            <div
+              className="segmented self-start overflow-x-auto"
+              role="group"
+              aria-label="查询字段"
+            >
+              {SEARCH_FIELDS.map((field) => (
+                <button
+                  key={field.key}
+                  type="button"
+                  className="segmented-item"
+                  aria-pressed={searchKey === field.key}
+                  onClick={() => setSearchKey(field.key)}
                 >
-                  <label className="flex items-center flex-shrink-0 cursor-pointer self-start mt-0.5 p-1 -m-1">
-                    <input
-                      type="checkbox"
-                      className="size-4 accent-[#58a6ff]"
-                      checked={it.checked}
-                      disabled={it.disabled}
-                      onChange={() => togglePreviewItem(idx)}
-                    />
-                  </label>
-                  <div className="min-w-0 flex-1">
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[11px] text-[#8b949e] mb-0.5">名称</label>
-                        <input
-                          className={previewFieldClass('名称')}
-                          value={it.名称}
-                          readOnly={!isPreviewFieldEditable('名称')}
-                          onChange={(e) => updatePreviewField(idx, '名称', e.target.value)}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-[#8b949e] mb-0.5">数量</label>
-                        <input
-                          type="number"
-                          min="1"
-                          className={previewFieldClass('数量')}
-                          value={it.数量}
-                          onChange={(e) => updatePreviewField(idx, '数量', e.target.value)}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-[#8b949e] mb-0.5">编号</label>
-                        <input
-                          className={previewFieldClass('编号')}
-                          value={it.编号}
-                          readOnly={!isPreviewFieldEditable('编号')}
-                          onChange={(e) => updatePreviewField(idx, '编号', e.target.value)}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-[#8b949e] mb-0.5">封装</label>
-                        <input
-                          className={previewFieldClass('封装')}
-                          value={it.封装}
-                          readOnly={!isPreviewFieldEditable('封装')}
-                          onChange={(e) => updatePreviewField(idx, '封装', e.target.value)}
-                        />
-                      </div>
-                      <div className="col-span-2">
-                        <label className="block text-[11px] text-[#8b949e] mb-0.5">一级分类</label>
-                        <input
-                          className={previewFieldClass('一级分类')}
-                          value={it.一级分类 || ''}
-                          readOnly={!isPreviewFieldEditable('一级分类')}
-                          onChange={(e) => updatePreviewField(idx, '一级分类', e.target.value)}
-                        />
-                      </div>
-                      <div className="col-span-2">
-                        <label className="block text-[11px] text-[#8b949e] mb-0.5">货架</label>
-                        <input
-                          className={previewFieldClass('货架')}
-                          value={it.货架 || ''}
-                          readOnly={!isPreviewFieldEditable('货架')}
-                          onChange={(e) => updatePreviewField(idx, '货架', e.target.value)}
-                        />
-                      </div>
-                    </div>
-                    <div className="mt-1.5 flex items-center justify-between gap-2 text-xs">
-                      <div className="flex flex-wrap gap-1.5">
-                        {it.status === 'new' && <span className="px-1.5 py-0.5 rounded bg-[#1f6feb] text-white">新增</span>}
-                        {it.status === 'insufficient' && <span className="px-1.5 py-0.5 rounded bg-[#da3633] text-white">缺货</span>}
-                        {it.status === 'notfound' && <span className="px-1.5 py-0.5 rounded bg-[#da3633] text-white">未找到</span>}
-                      </div>
-                      <div className="font-mono text-[#58a6ff] whitespace-nowrap">{deltaText(it)}</div>
-                    </div>
-                  </div>
-                </div>
+                  {field.label}
+                </button>
               ))}
             </div>
 
-            <div className="flex justify-end gap-3 mt-6">
-              <button className="btn btn-default" onClick={() => setPreview(null)}>取消</button>
+            {stats.lowStock > 0 ? (
               <button
-                className="btn btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
-                disabled={previewChecked === 0}
-                onClick={confirmPreview}
+                type="button"
+                className="chip self-start"
+                aria-pressed={lowOnly}
+                onClick={() => setLowOnly((value) => !value)}
+                title={`只看数量低于 ${LOW_STOCK_THRESHOLD} 的物料`}
               >
-                确认{preview.action === 'inbound' ? '入库' : '出库'}（{previewChecked} 条）
+                <TriangleAlert size={13} />
+                低库存
+                <span className="rounded-full bg-[var(--warning-soft)] px-1.5 text-[10px] font-semibold tabular-nums">
+                  {stats.lowStock}
+                </span>
+              </button>
+            ) : null}
+          </div>
+
+          <div className="mt-3 flex flex-col gap-3 border-t border-[var(--border)] pt-3 xl:flex-row xl:items-center xl:justify-between">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <div className="relative sm:w-44">
+                <User className="input-icon" size={15} />
+                <input
+                  type="text"
+                  className="input-dark pl-9"
+                  placeholder="操作人员"
+                  value={operator}
+                  onChange={(event) => setOperator(event.target.value)}
+                  aria-label="操作人员"
+                  autoComplete="username"
+                />
+              </div>
+              <div className="relative sm:w-44">
+                <KeyRound className="input-icon" size={15} />
+                <input
+                  type={showSecret ? 'text' : 'password'}
+                  className="input-dark pl-9 pr-10"
+                  placeholder="密钥"
+                  value={secret}
+                  onChange={(event) => setSecret(event.target.value)}
+                  aria-label="密钥"
+                  autoComplete="current-password"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSecret((value) => !value)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted transition-colors hover:bg-[var(--bg-hover)] hover:text-strong"
+                  aria-label={showSecret ? '隐藏密钥' : '显示密钥'}
+                  title={showSecret ? '隐藏密钥' : '显示密钥'}
+                >
+                  {showSecret ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+              <span
+                className={`inline-flex items-center gap-1.5 px-1 text-[11px] ${
+                  canOperate ? 'text-success' : 'text-muted'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    canOperate ? 'bg-[var(--success)]' : 'bg-[var(--border-strong)]'
+                  }`}
+                />
+                {canOperate ? '认证信息已填写' : '填写后可操作'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 sm:flex sm:justify-end">
+              <input
+                type="file"
+                accept=".xlsx,.xls"
+                id="inboundFile"
+                className="hidden"
+                onChange={handleInboundExcel}
+              />
+              <input
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                id="outboundFile"
+                className="hidden"
+                onChange={handleOutboundExcel}
+              />
+
+              <button
+                type="button"
+                onClick={openCreateModal}
+                disabled={!canOperate}
+                title={canOperate ? '' : '请先填写操作人员与密钥'}
+                className="btn btn-primary px-2 text-xs sm:px-3 sm:text-sm"
+              >
+                <Plus size={16} />
+                单条入库
+              </button>
+
+              <label
+                htmlFor="inboundFile"
+                title={canOperate ? '' : '请先填写操作人员与密钥'}
+                className={`btn btn-default px-2 text-center text-xs sm:px-3 sm:text-sm ${
+                  canOperate ? 'cursor-pointer' : 'pointer-events-none select-none opacity-50'
+                }`}
+              >
+                <FileSpreadsheet size={16} className="text-accent" />
+                购物车入库
+              </label>
+
+              <label
+                htmlFor="outboundFile"
+                title={canOperate ? '' : '请先填写操作人员与密钥'}
+                className={`btn btn-default px-2 text-center text-xs sm:px-3 sm:text-sm ${
+                  canOperate ? 'cursor-pointer' : 'pointer-events-none select-none opacity-50'
+                }`}
+              >
+                <Upload size={16} className="text-danger" />
+                BOM出库
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <section className="panel overflow-hidden" aria-label="物料清单" aria-busy={loading}>
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3 md:px-5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-strong">物料清单</h2>
+              <span className="badge badge-neutral tabular-nums">{sortedData.length} 项</span>
+              {lowOnly ? <span className="badge badge-warning">仅看低库存</span> : null}
+              {searchWord ? (
+                <span className="hidden items-center gap-1 text-[11px] text-muted sm:inline-flex">
+                  搜索「{searchWord}」
+                </span>
+              ) : null}
+            </div>
+            <div className="flex shrink-0 items-center justify-end gap-2">
+              <span className="hidden items-center gap-1.5 text-[11px] text-muted md:inline-flex">
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--danger)]" />
+                {`数量 < ${LOW_STOCK_THRESHOLD} 会标红`}
+              </span>
+              <button
+                type="button"
+                onClick={exportList}
+                disabled={sortedData.length === 0}
+                className="btn btn-default min-h-8 px-2.5 py-1 text-xs"
+              >
+                <Download size={14} />
+                导出列表
               </button>
             </div>
           </div>
-        </div>
-      )}
+
+          <InventoryCardList
+            items={sortedData}
+            loading={loading}
+            hasAnyData={data.length > 0}
+            onOutbound={handleOutboundOne}
+            onCopyCode={copyCode}
+            onClearFilters={clearFilters}
+          />
+
+          <InventoryTable
+            items={sortedData}
+            loading={loading}
+            hasAnyData={data.length > 0}
+            sortKey={sortKey}
+            sortOrder={sortOrder}
+            onSort={handleSort}
+            onOutbound={handleOutboundOne}
+            onCopyCode={copyCode}
+            onClearFilters={clearFilters}
+          />
+        </section>
+
+        <footer className="flex flex-col items-center justify-between gap-1.5 pt-1 text-[11px] text-muted sm:flex-row">
+          <span className="inline-flex items-center gap-1.5">
+            <Database size={12} />
+            数据存储于 data/item.xlsx · 修改即时写入
+          </span>
+          <span>苍穹硬件组 · 本地库存管理</span>
+        </footer>
+      </main>
+
+      <ItemFormModal
+        open={showModal}
+        mode={editTarget ? 'edit' : 'create'}
+        form={manualForm}
+        onChange={(patch) => setManualForm((previous) => ({ ...previous, ...patch }))}
+        onClose={closeItemModal}
+        onSubmit={handleManualSubmit}
+        onFetchRemote={handleFetchRemoteData}
+        isFetchingRemote={isFetchingRemote}
+        isSubmitting={isSubmitting}
+      />
+
+      <PreviewModal
+        preview={preview}
+        onClose={() => setPreview(null)}
+        onToggleItem={togglePreviewItem}
+        onToggleAll={togglePreviewAll}
+        onUpdateField={updatePreviewField}
+        onConfirm={confirmPreview}
+        isSubmitting={isSubmitting}
+      />
+
+      <OutboundDialog
+        item={outboundTarget}
+        quantity={outboundQty}
+        onQuantityChange={setOutboundQty}
+        onClose={() => setOutboundTarget(null)}
+        onConfirm={confirmOutbound}
+        isSubmitting={isSubmitting}
+      />
+
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }
