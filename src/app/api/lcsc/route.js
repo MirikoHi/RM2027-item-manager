@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { fetchComponentFromLCSC } from '@/lib/lcscRemote';
+import { LcscLookupError, fetchComponentFromLCSC } from '@/lib/lcscRemote';
 
 export async function GET(request) {
   const { searchParams } = new URL(request.url);
@@ -13,6 +13,7 @@ export async function GET(request) {
     const data = await fetchComponentFromLCSC(code);
     return NextResponse.json({ success: true, data });
   } catch (error) {
-    return NextResponse.json({ success: false, message: error.message }, { status: 500 });
+    const status = error instanceof LcscLookupError ? error.status : 500;
+    return NextResponse.json({ success: false, message: error.message }, { status });
   }
 }
