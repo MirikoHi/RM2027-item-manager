@@ -1,6 +1,6 @@
 'use client';
 
-import { Copy, PackageMinus, TriangleAlert } from 'lucide-react';
+import { Copy, PackageMinus, PackagePlus, TriangleAlert } from 'lucide-react';
 import EmptyState from './EmptyState';
 import { LOW_STOCK_THRESHOLD, parseModifier, parseTimestamp } from '@/lib/format';
 
@@ -20,6 +20,7 @@ export default function InventoryCardList({
   items,
   loading,
   hasAnyData,
+  onInbound,
   onOutbound,
   onCopyCode,
   onClearFilters,
@@ -94,8 +95,8 @@ export default function InventoryCardList({
                 </div>
               </dl>
 
-              <div className="mt-3 flex items-center justify-between gap-3 border-t border-[var(--border)] pt-3">
-                <div className="min-w-0">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-3">
+                <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     {modifier.name ? (
                       <>
@@ -110,14 +111,24 @@ export default function InventoryCardList({
                     {timestamp.date || '—'} {timestamp.time}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onOutbound(item)}
-                  className="btn btn-danger min-h-8 shrink-0 px-3 py-1 text-xs"
-                >
-                  <PackageMinus size={14} />
-                  出库
-                </button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onInbound(item)}
+                    className="btn btn-success min-h-8 px-3 py-1 text-xs"
+                  >
+                    <PackagePlus size={14} />
+                    入库
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOutbound(item)}
+                    className="btn btn-danger min-h-8 px-3 py-1 text-xs"
+                  >
+                    <PackageMinus size={14} />
+                    出库
+                  </button>
+                </div>
               </div>
             </article>
           );

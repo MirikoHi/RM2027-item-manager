@@ -26,10 +26,11 @@ import { format } from 'date-fns';
 import InventoryCardList from '@/components/InventoryCardList';
 import InventoryTable from '@/components/InventoryTable';
 import ItemFormModal from '@/components/ItemFormModal';
-import OutboundDialog from '@/components/OutboundDialog';
 import PreviewModal from '@/components/PreviewModal';
 import StatTile from '@/components/StatTile';
+import StockAdjustDialog from '@/components/StockAdjustDialog';
 import ToastStack from '@/components/ToastStack';
+import { copyText } from '@/lib/clipboard';
 import { formatCount, LOW_STOCK_THRESHOLD } from '@/lib/format';
 
 const EMPTY_FORM = { 名称: '', 封装: '', 数量: 1, 编号: '', 一级分类: '', 货架: '' };
@@ -71,9 +72,9 @@ export default function InventoryDashboard() {
   // 导入预览弹窗（null = 关闭）
   const [preview, setPreview] = useState(null);
 
-  // 普通出库确认弹窗
-  const [outboundTarget, setOutboundTarget] = useState(null);
-  const [outboundQty, setOutboundQty] = useState(1);
+  // 单项入库 / 出库数量弹窗（null = 关闭）
+  const [adjustTarget, setAdjustTarget] = useState(null);
+  const [adjustQty, setAdjustQty] = useState(1);
 
   const searchRef = useRef(null);
 
@@ -267,6 +268,17 @@ export default function InventoryDashboard() {
     }
   };
 
+  // 单项入库：在当前库存基础上增加数量
+  const handleInboundOne = (item) => {
+    if (!canOperate) {
+      pushToast('请先填写操作人员与密钥', 'info');
+      return;
+    }
+
+    setAdjustQty(1);
+    setAdjustTarget({ mode: 'inbound', item });
+  };
+
   // 单项出库：特权操作人弹出编辑弹窗（权限由后端判断），否则询问数量
   const handleOutboundOne = async (item) => {
     if (!canOperate) {
@@ -301,26 +313,28 @@ export default function InventoryDashboard() {
       return;
     }
 
-    setOutboundQty(1);
-    setOutboundTarget(item);
+    setAdjustQty(1);
+    setAdjustTarget({ mode: 'outbound', item });
   };
 
-  const confirmOutbound = async () => {
-    if (!outboundTarget) return;
-    const quantity = Number(outboundQty);
-    const current = Number(outboundTarget.数量) || 0;
+  const confirmAdjust = async () => {
+    if (!adjustTarget) return;
+    const { mode, item } = adjustTarget;
+    const quantity = Number(adjustQty);
+    const current = Number(item.数量) || 0;
+    const isInbound = mode === 'inbound';
 
     if (!Number.isFinite(quantity) || quantity <= 0) {
-      pushToast('出库数量必须大于 0', 'error');
+      pushToast(`${isInbound ? '入库' : '出库'}数量必须大于 0`, 'error');
       return;
     }
-    if (quantity > current) {
+    if (!isInbound && quantity > current) {
       pushToast('出库数量不能超过当前库存', 'error');
       return;
     }
 
-    const ok = await submitAction('outbound', [{ ...outboundTarget, 数量: quantity }]);
-    if (ok) setOutboundTarget(null);
+    const ok = await submitAction(mode, [{ ...item, 数量: quantity }]);
+    if (ok) setAdjustTarget(null);
   };
 
   // 请求后端生成导入预览（匹配与数量变更计算在服务端 action 路由完成）
@@ -562,10 +576,16 @@ export default function InventoryDashboard() {
   };
 
   const copyCode = async (code) => {
-    try {
-      await navigator.clipboard.writeText(code);
-      pushToast(`已复制编号 ${code}`, 'info');
-    } catch {
+    const text = String(code ?? '').trim();
+    if (!text) {
+      pushToast('该物料没有可复制的编号', 'info');
+      return;
+    }
+
+    const copied = await copyText(text);
+    if (copied) {
+      pushToast(`已复制编号 ${text}`, 'info');
+    } else {
       pushToast('复制失败，请手动选择编号', 'error');
     }
   };
@@ -900,6 +920,7 @@ export default function InventoryDashboard() {
             items={sortedData}
             loading={loading}
             hasAnyData={data.length > 0}
+            onInbound={handleInboundOne}
             onOutbound={handleOutboundOne}
             onCopyCode={copyCode}
             onClearFilters={clearFilters}
@@ -912,6 +933,7 @@ export default function InventoryDashboard() {
             sortKey={sortKey}
             sortOrder={sortOrder}
             onSort={handleSort}
+            onInbound={handleInboundOne}
             onOutbound={handleOutboundOne}
             onCopyCode={copyCode}
             onClearFilters={clearFilters}
@@ -949,12 +971,13 @@ export default function InventoryDashboard() {
         isSubmitting={isSubmitting}
       />
 
-      <OutboundDialog
-        item={outboundTarget}
-        quantity={outboundQty}
-        onQuantityChange={setOutboundQty}
-        onClose={() => setOutboundTarget(null)}
-        onConfirm={confirmOutbound}
+      <StockAdjustDialog
+        mode={adjustTarget?.mode}
+        item={adjustTarget?.item || null}
+        quantity={adjustQty}
+        onQuantityChange={setAdjustQty}
+        onClose={() => setAdjustTarget(null)}
+        onConfirm={confirmAdjust}
         isSubmitting={isSubmitting}
       />
 

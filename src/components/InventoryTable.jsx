@@ -6,6 +6,7 @@ import {
   ChevronsUpDown,
   Copy,
   PackageMinus,
+  PackagePlus,
   TriangleAlert,
 } from 'lucide-react';
 import EmptyState from './EmptyState';
@@ -16,10 +17,10 @@ const COLUMNS = [
   { label: '封装', key: '封装', width: 'w-[10%]' },
   { label: '数量', key: '数量', width: 'w-[7%]' },
   { label: '编号', key: '编号', width: 'w-[11%]' },
-  { label: '分类', key: '一级分类', width: 'w-[13%]' },
+  { label: '分类', key: '一级分类', width: 'w-[14%]' },
   { label: '货架', key: '货架', width: 'w-[8%]' },
-  { label: '修改时间', key: '修改时间', width: 'w-[11%]' },
-  { label: '修改人', key: '修改人', width: 'w-[12%]' },
+  { label: '修改时间', key: '修改时间', width: 'w-[10%]' },
+  { label: '修改人', key: '修改人', width: 'w-[10%]' },
 ];
 
 function QuantityBadge({ value }) {
@@ -79,6 +80,7 @@ export default function InventoryTable({
   sortKey,
   sortOrder,
   onSort,
+  onInbound,
   onOutbound,
   onCopyCode,
   onClearFilters,
@@ -128,7 +130,7 @@ export default function InventoryTable({
               })}
               <th
                 scope="col"
-                className="table-header sticky right-0 z-20 w-[12%] bg-[var(--bg-subtle)] shadow-[-10px_0_18px_-14px_rgba(0,0,0,0.45)]"
+                className="table-header sticky right-0 z-20 w-[14%] bg-[var(--bg-subtle)] shadow-[-10px_0_18px_-14px_rgba(0,0,0,0.45)]"
               >
                 操作
               </th>
@@ -203,15 +205,26 @@ export default function InventoryTable({
                     <Modifier value={item.修改人} />
                   </td>
                   <td className="table-cell sticky right-0 z-10 bg-[var(--bg-surface)] shadow-[-10px_0_18px_-14px_rgba(0,0,0,0.45)] transition-colors group-hover:bg-[var(--bg-hover)]">
-                    <button
-                      type="button"
-                      onClick={() => onOutbound(item)}
-                      className="btn btn-danger min-h-8 px-2.5 py-1 text-xs"
-                      title={`出库 ${item.名称}`}
-                    >
-                      <PackageMinus size={14} />
-                      出库
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onInbound(item)}
+                        className="btn btn-success min-h-8 whitespace-nowrap px-2 py-1 text-xs"
+                        title={`入库 ${item.名称}`}
+                      >
+                        <PackagePlus size={14} />
+                        入库
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOutbound(item)}
+                        className="btn btn-danger min-h-8 whitespace-nowrap px-2 py-1 text-xs"
+                        title={`出库 ${item.名称}`}
+                      >
+                        <PackageMinus size={14} />
+                        出库
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))
