@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
   Boxes,
   Database,
@@ -10,11 +11,10 @@ import {
   FileSpreadsheet,
   KeyRound,
   Layers3,
-  Moon,
   Plus,
   RefreshCcw,
   Search,
-  Sun,
+  Sparkles,
   Tags,
   TriangleAlert,
   Upload,
@@ -29,6 +29,7 @@ import ItemFormModal from '@/components/ItemFormModal';
 import PreviewModal from '@/components/PreviewModal';
 import StatTile from '@/components/StatTile';
 import StockAdjustDialog from '@/components/StockAdjustDialog';
+import ThemeToggle from '@/components/ThemeToggle';
 import ToastStack from '@/components/ToastStack';
 import { copyText } from '@/lib/clipboard';
 import { formatCount, LOW_STOCK_THRESHOLD } from '@/lib/format';
@@ -151,17 +152,6 @@ export default function InventoryDashboard() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
-
-  // 深浅色切换：直接操作 <html> 的 class，避免额外的主题状态与水合闪烁
-  const toggleTheme = () => {
-    const isDark = document.documentElement.classList.toggle('dark');
-    document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
-    try {
-      localStorage.setItem('theme', isDark ? 'dark' : 'light');
-    } catch {
-      // 隐私模式下 localStorage 可能不可用，忽略即可
-    }
-  };
 
   // 查询 / 低库存过滤
   const keyword = searchWord.trim().toLowerCase();
@@ -654,16 +644,16 @@ export default function InventoryDashboard() {
               <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
               {loading ? '正在同步物料库…' : `已载入 ${formatCount(data.length)} 种物料`}
             </span>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="icon-btn"
-              title="切换深浅色模式"
-              aria-label="切换深浅色模式"
+            <Link
+              href="/ai"
+              className="btn btn-default min-h-10 px-2.5 text-xs"
+              title="打开 AI 选型助手"
+              aria-label="打开 AI 选型助手"
             >
-              <Sun size={17} className="hidden dark:block" />
-              <Moon size={17} className="block dark:hidden" />
-            </button>
+              <Sparkles size={15} className="text-accent" />
+              <span className="hidden sm:inline">AI 选型</span>
+            </Link>
+            <ThemeToggle />
             <button
               type="button"
               onClick={() => fetchData()}
