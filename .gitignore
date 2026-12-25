@@ -22,6 +22,8 @@ Next.js 物料库开发方案.pdf
 # production
 /build
 
+data/users.json
+
 # misc
 .DS_Store
 *.pem

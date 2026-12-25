@@ -1,4 +1,5 @@
 import { computeModifier, isPrivileged } from '@/lib/auth';
+import { isAuthorized } from '@/lib/userStore';
 import { NextResponse } from 'next/server';
 import { readInventory, writeInventory } from '@/lib/excelUtils';
 import { format } from 'date-fns';
@@ -57,6 +58,14 @@ export async function POST(request) {
     // 写入操作必须携带 修改人 + 密钥，密钥只参与后端哈希，绝不落库
     if (!operator.trim() || !secret.trim()) {
       return NextResponse.json({ success: false, message: '请填写修改人和密钥后再操作' }, { status: 400 });
+    }
+
+    // 写入操作需要已注册人员，或哈希匹配 PRIVILEGED_HASH 的特权操作人
+    if (!isAuthorized(operator, secret)) {
+      return NextResponse.json(
+        { success: false, message: '该操作人员尚未注册或密钥不正确，请先注册账号' },
+        { status: 403 }
+      );
     }
 
     // 修改人落库格式：{修改人}({修改人+密钥 合并 sha256 前 8 位})，哈希计算只发生在后端

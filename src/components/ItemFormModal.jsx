@@ -130,8 +130,8 @@ export default function ItemFormModal({
               id={`${uid}-quantity`}
               value={form.数量}
               onChange={(value) => onChange({ 数量: value === '' ? '' : Number(value) })}
-              min={1}
-              label="入库数量"
+              min={0}
+              label={isEdit ? '库存数量' : '入库数量'}
             />
           </Field>
         </div>

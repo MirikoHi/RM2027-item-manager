@@ -19,6 +19,7 @@ import {
   TriangleAlert,
   Upload,
   User,
+  UserPlus,
   X,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -27,6 +28,7 @@ import InventoryCardList from '@/components/InventoryCardList';
 import InventoryTable from '@/components/InventoryTable';
 import ItemFormModal from '@/components/ItemFormModal';
 import PreviewModal from '@/components/PreviewModal';
+import RegisterModal from '@/components/RegisterModal';
 import StatTile from '@/components/StatTile';
 import StockAdjustDialog from '@/components/StockAdjustDialog';
 import ThemeToggle from '@/components/ThemeToggle';
@@ -67,6 +69,7 @@ export default function InventoryDashboard() {
 
   // 控制单条入库 / 编辑弹窗
   const [showModal, setShowModal] = useState(false);
+  const [showRegister, setShowRegister] = useState(false);
   const [editTarget, setEditTarget] = useState(null);
   const [manualForm, setManualForm] = useState(EMPTY_FORM);
 
@@ -155,6 +158,7 @@ export default function InventoryDashboard() {
 
   // 查询 / 低库存过滤
   const keyword = searchWord.trim().toLowerCase();
+  const isSearching = Boolean(keyword);
   const filteredData = useMemo(
     () =>
       data.filter((item) => {
@@ -166,24 +170,43 @@ export default function InventoryDashboard() {
     [data, searchKey, keyword, lowOnly],
   );
 
-  // 排序后的列表：未点击表头时保持原始顺序
+  // 搜索状态切换时清除手动表头排序，回到默认排序
+  const prevSearching = useRef(false);
+  useEffect(() => {
+    if (prevSearching.current !== isSearching) {
+      prevSearching.current = isSearching;
+      setSortKey(null);
+      setSortOrder('asc');
+    }
+  }, [isSearching]);
+
+  // 排序后的列表：手动表头排序 > 搜索时按名称升序 > 不搜索时按修改时间降序
   const sortedData = useMemo(() => {
-    if (!sortKey) return filteredData;
-    return [...filteredData].sort((a, b) => {
-      const va = a[sortKey];
-      const vb = b[sortKey];
-      let cmp;
+    const compareValues = (va, vb) => {
       if (typeof va === 'number' && typeof vb === 'number') {
-        cmp = va - vb;
-      } else {
-        cmp = String(va ?? '').localeCompare(String(vb ?? ''), 'zh-Hans-CN', {
-          numeric: true,
-          sensitivity: 'base',
-        });
+        return va - vb;
       }
-      return sortOrder === 'asc' ? cmp : -cmp;
-    });
-  }, [filteredData, sortKey, sortOrder]);
+      return String(va ?? '').localeCompare(String(vb ?? ''), 'zh-Hans-CN', {
+        numeric: true,
+        sensitivity: 'base',
+      });
+    };
+
+    if (sortKey) {
+      return [...filteredData].sort((a, b) => {
+        const cmp = compareValues(a[sortKey], b[sortKey]);
+        return sortOrder === 'asc' ? cmp : -cmp;
+      });
+    }
+
+    if (isSearching) {
+      return [...filteredData].sort((a, b) => compareValues(a.名称, b.名称));
+    }
+
+    return [...filteredData].sort((a, b) =>
+      String(b.修改时间 ?? '').localeCompare(String(a.修改时间 ?? '')),
+    );
+  }, [filteredData, sortKey, sortOrder, isSearching]);
 
   const stats = useMemo(() => {
     const sku = data.length;
@@ -294,7 +317,7 @@ export default function InventoryDashboard() {
       setManualForm({
         名称: item.名称 || '',
         封装: item.封装 || '',
-        数量: Number(item.数量) || 1,
+        数量: Number(item.数量) || 0,
         编号: item.编号 || '',
         一级分类: item.一级分类 || '',
         货架: item.货架 || '',
@@ -510,8 +533,8 @@ export default function InventoryDashboard() {
       return;
     }
     const quantity = Number(manualForm.数量);
-    if (!Number.isFinite(quantity) || quantity <= 0) {
-      pushToast('数量必须大于 0', 'error');
+    if (!Number.isFinite(quantity) || quantity < 0) {
+      pushToast('数量不能小于 0', 'error');
       return;
     }
 
@@ -823,6 +846,15 @@ export default function InventoryDashboard() {
                 />
                 {canOperate ? '认证信息已填写' : '填写后可操作'}
               </span>
+              <button
+                type="button"
+                onClick={() => setShowRegister(true)}
+                className="btn btn-default min-h-8 px-2.5 py-1 text-xs"
+                title="注册新的操作人员账号"
+              >
+                <UserPlus size={14} />
+                注册
+              </button>
             </div>
 
             <div className="grid grid-cols-3 gap-2 sm:flex sm:justify-end">
@@ -959,6 +991,16 @@ export default function InventoryDashboard() {
         onUpdateField={updatePreviewField}
         onConfirm={confirmPreview}
         isSubmitting={isSubmitting}
+      />
+
+      <RegisterModal
+        open={showRegister}
+        onClose={() => setShowRegister(false)}
+        onRegistered={(name, key) => {
+          setOperator(name);
+          setSecret(key);
+          pushToast(`注册成功：${name}，已自动填入操作信息`, 'success');
+        }}
       />
 
       <StockAdjustDialog
