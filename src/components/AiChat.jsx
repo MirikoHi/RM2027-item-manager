@@ -26,6 +26,28 @@ import ThemeToggle from './ThemeToggle';
 import { formatCount, LOW_STOCK_THRESHOLD } from '@/lib/format';
 
 const MAX_INPUT_CHARS = 4000;
+const PARAM_CACHE_KEY = 'cangqiong_ai_param_cache_v1';
+
+// 本轮对话的元件参数缓存在 sessionStorage：同标签页刷新保留，关闭标签页或清空对话后清除
+function readParamCache() {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.sessionStorage.getItem(PARAM_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeParamCache(cache) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(PARAM_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // 存储不可用或超出配额时忽略，不影响对话
+  }
+}
 
 const SUGGESTIONS = [
   '我要做一个 3.3V 供电的 MCU 最小系统，物料库里有哪些可用元件？',
@@ -101,7 +123,14 @@ function AssistantContent({ message }) {
               {message.streaming ? <span className="stream-caret" aria-hidden="true" /> : null}
             </div>
           ) : message.streaming ? (
-            <TypingDots />
+            <div className="flex flex-wrap items-center gap-2">
+              <TypingDots />
+              {message.status ? (
+                <span className="text-xs text-muted">{message.status}</span>
+              ) : null}
+            </div>
+          ) : message.status ? (
+            <p className="text-xs leading-5 text-muted">{message.status}</p>
           ) : null}
 
           {message.error ? (
@@ -154,6 +183,10 @@ export default function AiChat({
   const busyRef = useRef(false);
   const stickRef = useRef(true);
   const idRef = useRef(0);
+  const paramCacheRef = useRef(null);
+  if (paramCacheRef.current === null) {
+    paramCacheRef.current = readParamCache();
+  }
 
   // 离开页面时中断仍在进行的生成请求
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -232,7 +265,7 @@ export default function AiChat({
           'Content-Type': 'application/json',
           ...(key ? { 'X-AI-Api-Key': key } : {}),
         },
-        body: JSON.stringify({ messages: history }),
+        body: JSON.stringify({ messages: history, paramCache: paramCacheRef.current }),
         signal: controller.signal,
       });
 
@@ -261,6 +294,7 @@ export default function AiChat({
       let buffer = '';
       let failed = false;
       let notice = '';
+      let paramSummary = '';
 
       const handleBlock = (block) => {
         const parsed = parseSseBlock(block);
@@ -273,11 +307,30 @@ export default function AiChat({
             inventoryCount: Number(data?.inventoryCount) || 0,
             lowStockThreshold: Number(data?.lowStockThreshold) || LOW_STOCK_THRESHOLD,
           });
+        } else if (event === 'status' && data?.message) {
+          patchAssistant(assistantId, { status: String(data.message) });
+        } else if (event === 'params' && data?.entries && typeof data.entries === 'object') {
+          const entries = data.entries;
+          const nextCache = { ...(paramCacheRef.current || {}) };
+          let okCount = 0;
+          let missCount = 0;
+          for (const [code, entry] of Object.entries(entries)) {
+            if (!entry || typeof entry !== 'object') continue;
+            nextCache[code] = entry;
+            if (Array.isArray(entry.params) && entry.params.length > 0) okCount += 1;
+            else missCount += 1;
+          }
+          paramCacheRef.current = nextCache;
+          writeParamCache(nextCache);
+          if (okCount || missCount) {
+            paramSummary = `已补充 ${okCount} 项元件参数${missCount ? `，${missCount} 项未查到` : ''}`;
+            patchAssistant(assistantId, { status: paramSummary });
+          }
         } else if (event === 'delta' && data?.text) {
           setMessages((list) =>
             list.map((message) =>
               message.id === assistantId
-                ? { ...message, content: message.content + data.text }
+                ? { ...message, content: message.content + data.text, status: '' }
                 : message,
             ),
           );
@@ -308,7 +361,12 @@ export default function AiChat({
       if (!failed) {
         buffer += decoder.decode();
         if (buffer.trim()) handleBlock(buffer);
-        finishAssistant(assistantId, notice ? { notice } : {});
+        finishAssistant(
+          assistantId,
+          notice || paramSummary
+            ? { notice: [notice, paramSummary].filter(Boolean).join(' · ') }
+            : {},
+        );
       } else {
         await reader.cancel().catch(() => {});
       }
@@ -337,6 +395,14 @@ export default function AiChat({
     setMeta(null);
     setInput('');
     stickRef.current = true;
+    paramCacheRef.current = {};
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.removeItem(PARAM_CACHE_KEY);
+      } catch {
+        // 忽略存储异常
+      }
+    }
     textareaRef.current?.focus();
   };
 

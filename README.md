@@ -40,7 +40,7 @@ npm run start
 
 页面：`/ai`，后端接口：`POST /api/ai/chat`。
 
-后端会在每次请求时读取当前物料库，把物料名称、编号、封装、数量、分类和货架作为上下文发送给 AI。
+后端会在每次请求时读取当前物料库，把物料名称、编号、封装、数量、分类和货架作为上下文发送给 AI。提问涉及具体编号或关键词匹配到的候选物料（最多 20 项）时，服务端会在线查询立创接口补充电气参数（不下载 PDF），查到的参数与未查到结果缓存在浏览器 `sessionStorage` 的本轮对话中，清空对话或关闭标签页后失效。
 
 API Key 有两种来源：
 
@@ -63,7 +63,7 @@ AI_MODEL=deepseek-flash
 | `AI_API_KEY` | 否 | — | 服务端默认密钥；也兼容 `ANTHROPIC_API_KEY`。页面输入框留空时使用 |
 | `AI_BASE_URL` | 否 | `https://api.anthropic.com` | Anthropic 兼容的 API 地址，不要带末尾 `/v1` |
 | `AI_MODEL` | 否 | `claude-opus-5-5` | 模型 ID |
-| `AI_MAX_TOKENS` | 否 | `4096` | 单次回复上限，范围 256–8192 |
+| `AI_MAX_TOKENS` | 否 | `8192` | 单次回复上限，范围 256–8192 |
 | `AI_DISABLE_FALLBACKS` | 否 | 空 | 设为 `1` 关闭 Opus 5.5 服务端 refusal fallback |
 
 说明：
